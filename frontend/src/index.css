@@ -1,0 +1,96 @@
+@import 'leaflet/dist/leaflet.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #050a14;
+    color: #f1f5f9;
+  }
+}
+
+/* Fleet dashboard subtle scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #091121;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Custom Leaflet dark-navy integration while preserving OpenStreetMap attribution */
+.leaflet-container {
+  background: #091121;
+  font-family: 'Inter', system-ui, sans-serif;
+}
+
+.osm-dark-tiles .leaflet-tile-pane {
+  filter: invert(92%) hue-rotate(180deg) brightness(92%) contrast(90%) saturate(75%);
+}
+
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: #0e172b;
+  color: #f1f5f9;
+  border: 1px solid rgba(45, 212, 191, 0.25);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.65);
+}
+
+.leaflet-popup-close-button {
+  color: #94a3b8 !important;
+}
+
+.leaflet-popup-close-button:hover {
+  color: #2dd4bf !important;
+}
+
+/* Range slider styling for 0-48h forecast scrubber */
+input[type='range'].fleet-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 6px;
+  border-radius: 9999px;
+  background: #1c2e4f;
+  outline: none;
+}
+
+input[type='range'].fleet-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #14b8a6;
+  border: 2px solid #050a14;
+  box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.35);
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+input[type='range'].fleet-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+/* Remove cramped browser number spinners so load weights up to 200,000 lb display cleanly */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+}
