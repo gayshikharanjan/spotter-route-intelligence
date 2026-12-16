@@ -16,7 +16,10 @@ from django.core.cache import cache
 
 from routing.exceptions import GeocodingError
 
-_COORD_PATTERN = re.compile(r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$")
+_COORD_PATTERN = re.compile(
+    r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$"
+)
+
 _RATE_LIMIT_LOCK = threading.Lock()
 _LAST_REQUEST_TS = 0.0
 _MIN_INTERVAL_SECONDS = 1.05
@@ -43,6 +46,7 @@ def geocode_location(query: str) -> dict[str, Any]:
     if not cleaned:
         raise GeocodingError("Location query cannot be empty.")
 
+    # Handle coordinates directly without an external API.
     coord_match = _COORD_PATTERN.match(cleaned)
 
     if coord_match:
@@ -50,7 +54,9 @@ def geocode_location(query: str) -> dict[str, Any]:
         lon = float(coord_match.group(2))
 
         if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            raise GeocodingError(f"Coordinates out of valid range: {cleaned}")
+            raise GeocodingError(
+                f"Coordinates out of valid range: {cleaned}"
+            )
 
         return {
             "query": cleaned,
@@ -61,9 +67,12 @@ def geocode_location(query: str) -> dict[str, Any]:
             "cached": False,
         }
 
-    digest = hashlib.sha256(cleaned.lower().encode("utf-8")).hexdigest()[:24]
-    cache_key = f"geocode_nominatim_{digest}"
+    # Check cache first.
+    digest = hashlib.sha256(
+        cleaned.lower().encode("utf-8")
+    ).hexdigest()[:24]
 
+    cache_key = f"geocode_nominatim_{digest}"
     cached = cache.get(cache_key)
 
     if cached is not None:
@@ -95,16 +104,29 @@ def geocode_location(query: str) -> dict[str, Any]:
 
         try:
             results = response.json()
+
         except (ValueError, json.JSONDecodeError) as exc:
+            content_type = response.headers.get(
+                "Content-Type", "unknown"
+            )
+
+            preview = response.text[:300]
+
             raise GeocodingError(
-                f"Geocoding provider returned an invalid response for '{cleaned}'.",
-                details=f"HTTP {response.status_code}; Content-Type: "
-                        f"{response.headers.get('Content-Type', 'unknown')}",
+                f"Geocoding provider returned an invalid response "
+                f"for '{cleaned}'.",
+                details=(
+                    f"HTTP {response.status_code}; "
+                    f"Content-Type: {content_type}; "
+                    f"Response preview: {preview!r}"
+                ),
             ) from exc
 
         if not isinstance(results, list):
             raise GeocodingError(
-                f"Geocoding provider returned an unexpected response for '{cleaned}'."
+                f"Geocoding provider returned an unexpected "
+                f"response for '{cleaned}'.",
+                details=f"Received type: {type(results).__name__}",
             )
 
     except requests.Timeout as exc:
@@ -136,11 +158,14 @@ def geocode_location(query: str) -> dict[str, Any]:
             "source": "nominatim",
             "cached": False,
         }
+
     except (KeyError, TypeError, ValueError) as exc:
         raise GeocodingError(
-            f"Geocoding provider returned incomplete coordinates for '{cleaned}'."
+            f"Geocoding provider returned incomplete "
+            f"coordinates for '{cleaned}'."
         ) from exc
 
+    # Cache successful results only.
     cache.set(
         cache_key,
         resolved,
