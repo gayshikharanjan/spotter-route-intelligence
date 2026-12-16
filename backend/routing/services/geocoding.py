@@ -1,5 +1,5 @@
 
-"""Nominatim geocoding service with caching, rate limiting, and coordinate fallback."""
+"""OpenRouteService geocoding service with caching and coordinate fallback."""
 
 from __future__ import annotations
 
@@ -16,6 +16,8 @@ from django.core.cache import cache
 
 from routing.exceptions import GeocodingError
 
+ORS_GEOCODE_URL = "https://api.openrouteservice.org/geocode/search"
+
 _COORD_PATTERN = re.compile(
     r"^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$"
 )
@@ -25,8 +27,8 @@ _LAST_REQUEST_TS = 0.0
 _MIN_INTERVAL_SECONDS = 1.05
 
 
-def _respect_nominatim_rate_limit() -> None:
-    """Enforce at least one request per second for Nominatim."""
+def _respect_rate_limit() -> None:
+    """Apply a small interval between external geocoding requests."""
     global _LAST_REQUEST_TS
 
     with _RATE_LIMIT_LOCK:
@@ -39,6 +41,31 @@ def _respect_nominatim_rate_limit() -> None:
         _LAST_REQUEST_TS = time.monotonic()
 
 
+def _get_coordinates_from_input(cleaned: str) -> dict[str, Any] | None:
+    """Return coordinates directly when the input is a coordinate pair."""
+    match = _COORD_PATTERN.match(cleaned)
+
+    if not match:
+        return None
+
+    lat = float(match.group(1))
+    lon = float(match.group(2))
+
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise GeocodingError(
+            f"Coordinates out of valid range: {cleaned}"
+        )
+
+    return {
+        "query": cleaned,
+        "display_name": f"{lat:.4f}, {lon:.4f}",
+        "lat": lat,
+        "lon": lon,
+        "source": "coordinates",
+        "cached": False,
+    }
+
+
 def geocode_location(query: str) -> dict[str, Any]:
     """Resolve a location name or coordinate string into coordinates."""
     cleaned = " ".join((query or "").strip().split())
@@ -46,55 +73,47 @@ def geocode_location(query: str) -> dict[str, Any]:
     if not cleaned:
         raise GeocodingError("Location query cannot be empty.")
 
-    # Handle coordinates directly without an external API.
-    coord_match = _COORD_PATTERN.match(cleaned)
+    # Coordinate input does not require an external API.
+    coordinate_result = _get_coordinates_from_input(cleaned)
 
-    if coord_match:
-        lat = float(coord_match.group(1))
-        lon = float(coord_match.group(2))
+    if coordinate_result is not None:
+        return coordinate_result
 
-        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-            raise GeocodingError(
-                f"Coordinates out of valid range: {cleaned}"
-            )
+    # ORS API key is read from the backend environment.
+    api_key = getattr(settings, "ORS_API_KEY", "").strip()
 
-        return {
-            "query": cleaned,
-            "display_name": f"{lat:.4f}, {lon:.4f}",
-            "lat": lat,
-            "lon": lon,
-            "source": "coordinates",
-            "cached": False,
-        }
+    if not api_key:
+        raise GeocodingError(
+            "OpenRouteService API key is not configured.",
+            details="Set ORS_API_KEY in the backend environment variables.",
+        )
 
-    # Check cache first.
+    # Check cache.
     digest = hashlib.sha256(
         cleaned.lower().encode("utf-8")
     ).hexdigest()[:24]
 
-    cache_key = f"geocode_nominatim_{digest}"
+    cache_key = f"geocode_ors_{digest}"
     cached = cache.get(cache_key)
 
     if cached is not None:
         return {**cached, "cached": True}
 
-    _respect_nominatim_rate_limit()
+    _respect_rate_limit()
 
     headers = {
-        "User-Agent": settings.NOMINATIM_USER_AGENT,
+        "Authorization": api_key,
         "Accept": "application/json",
     }
 
     params = {
-        "q": cleaned,
-        "format": "jsonv2",
-        "limit": 1,
-        "addressdetails": 1,
+        "text": cleaned,
+        "size": 1,
     }
 
     try:
         response = requests.get(
-            "https://nominatim.openstreetmap.org/search",
+            ORS_GEOCODE_URL,
             params=params,
             headers=headers,
             timeout=settings.EXTERNAL_API_TIMEOUT,
@@ -103,36 +122,44 @@ def geocode_location(query: str) -> dict[str, Any]:
         response.raise_for_status()
 
         try:
-            results = response.json()
+            data = response.json()
 
         except (ValueError, json.JSONDecodeError) as exc:
-            content_type = response.headers.get(
-                "Content-Type", "unknown"
-            )
-
-            preview = response.text[:300]
-
             raise GeocodingError(
-                f"Geocoding provider returned an invalid response "
+                f"OpenRouteService returned an invalid response "
                 f"for '{cleaned}'.",
                 details=(
                     f"HTTP {response.status_code}; "
-                    f"Content-Type: {content_type}; "
-                    f"Response preview: {preview!r}"
+                    f"Content-Type: "
+                    f"{response.headers.get('Content-Type', 'unknown')}; "
+                    f"Response preview: {response.text[:300]!r}"
                 ),
             ) from exc
-
-        if not isinstance(results, list):
-            raise GeocodingError(
-                f"Geocoding provider returned an unexpected "
-                f"response for '{cleaned}'.",
-                details=f"Received type: {type(results).__name__}",
-            )
 
     except requests.Timeout as exc:
         raise GeocodingError(
             f"Geocoding timed out while looking up '{cleaned}'.",
             details=str(exc),
+        ) from exc
+
+    except requests.HTTPError as exc:
+        response = exc.response
+
+        status_code = (
+            response.status_code if response is not None else "unknown"
+        )
+
+        response_preview = (
+            response.text[:300] if response is not None else ""
+        )
+
+        raise GeocodingError(
+            f"OpenRouteService rejected the geocoding request "
+            f"for '{cleaned}'.",
+            details=(
+                f"HTTP {status_code}; "
+                f"Response: {response_preview!r}"
+            ),
         ) from exc
 
     except requests.RequestException as exc:
@@ -141,28 +168,57 @@ def geocode_location(query: str) -> dict[str, Any]:
             details=str(exc),
         ) from exc
 
-    if not results:
+    if not isinstance(data, dict):
+        raise GeocodingError(
+            "OpenRouteService returned an unexpected response.",
+            details=f"Received type: {type(data).__name__}",
+        )
+
+    features = data.get("features", [])
+
+    if not isinstance(features, list):
+        raise GeocodingError(
+            "OpenRouteService returned an unexpected geocoding result."
+        )
+
+    if not features:
         raise GeocodingError(
             f"Could not find location '{cleaned}'. "
             "Try adding a state or country."
         )
 
-    top = results[0]
+    feature = features[0]
 
     try:
+        coordinates = feature["geometry"]["coordinates"]
+
+        # GeoJSON coordinates are [longitude, latitude].
+        lon = float(coordinates[0])
+        lat = float(coordinates[1])
+
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("Coordinates out of valid range.")
+
+        properties = feature.get("properties", {})
+
         resolved = {
             "query": cleaned,
-            "display_name": top.get("display_name", cleaned),
-            "lat": float(top["lat"]),
-            "lon": float(top["lon"]),
-            "source": "nominatim",
+            "display_name": (
+                properties.get("label")
+                or properties.get("name")
+                or cleaned
+            ),
+            "lat": lat,
+            "lon": lon,
+            "source": "openrouteservice",
             "cached": False,
         }
 
-    except (KeyError, TypeError, ValueError) as exc:
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
         raise GeocodingError(
-            f"Geocoding provider returned incomplete "
-            f"coordinates for '{cleaned}'."
+            f"OpenRouteService returned incomplete coordinates "
+            f"for '{cleaned}'.",
+            details=str(exc),
         ) from exc
 
     # Cache successful results only.

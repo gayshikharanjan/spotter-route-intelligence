@@ -1,3 +1,4 @@
+
 """Django settings for Spotter Route Intelligence."""
 
 import os
@@ -32,7 +33,10 @@ SECRET_KEY = os.getenv(
 )
 DEBUG = _env_bool("DJANGO_DEBUG", True)
 
-ALLOWED_HOSTS = _env_list("DJANGO_ALLOWED_HOSTS", ["localhost", "127.0.0.1", ".onrender.com"])
+ALLOWED_HOSTS = _env_list(
+    "DJANGO_ALLOWED_HOSTS",
+    ["localhost", "127.0.0.1", ".onrender.com"],
+)
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -94,10 +98,18 @@ CACHES = {
 }
 
 AUTH_PASSWORD_VALIDATORS = [
-    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
-    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
-    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+    {
+        "NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"
+    },
+    {
+        "NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"
+    },
 ]
 
 LANGUAGE_CODE = "en-us"
@@ -107,6 +119,7 @@ USE_TZ = True
 
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
+
 STORAGES = {
     "staticfiles": {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
@@ -120,6 +133,7 @@ CORS_ALLOWED_ORIGINS = _env_list(
     "CORS_ALLOWED_ORIGINS",
     ["http://localhost:5173", "http://127.0.0.1:5173"],
 )
+
 CORS_ALLOW_ALL_ORIGINS = _env_bool("CORS_ALLOW_ALL_ORIGINS", False)
 
 # DRF settings
@@ -135,17 +149,21 @@ REST_FRAMEWORK = {
 
 # External service configuration
 ORS_API_KEY = os.getenv("ORS_API_KEY", "").strip()
+
 ENABLE_OSRM_FALLBACK = _env_bool("ENABLE_OSRM_FALLBACK", True)
+
 NOMINATIM_USER_AGENT = os.getenv(
     "NOMINATIM_USER_AGENT",
-    "SpotterRouteIntelligence/1.0 (contact@spotter-routing.local)",
+    "SpotterRouteIntelligence/1.0 (gayshikharanjan07@gmail.com)",
 )
+
 OPEN_METEO_BASE_URL = os.getenv(
     "OPEN_METEO_BASE_URL",
     "https://api.open-meteo.com/v1/forecast",
 ).rstrip("/")
 
 EXTERNAL_API_TIMEOUT = int(os.getenv("EXTERNAL_API_TIMEOUT", "15"))
+
 WEATHER_CACHE_TTL = int(os.getenv("WEATHER_CACHE_TTL", "1800"))
 GEOCODE_CACHE_TTL = int(os.getenv("GEOCODE_CACHE_TTL", "86400"))
 ROUTE_CACHE_TTL = int(os.getenv("ROUTE_CACHE_TTL", "3600"))
