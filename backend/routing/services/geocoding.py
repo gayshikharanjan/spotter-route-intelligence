@@ -1,8 +1,10 @@
+
 """Nominatim geocoding service with caching, rate limiting, and coordinate fallback."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import threading
 import time
@@ -21,28 +23,35 @@ _MIN_INTERVAL_SECONDS = 1.05
 
 
 def _respect_nominatim_rate_limit() -> None:
-    """Enforce >= 1 request/second policy for Nominatim public API."""
+    """Enforce at least one request per second for Nominatim."""
     global _LAST_REQUEST_TS
+
     with _RATE_LIMIT_LOCK:
         now = time.monotonic()
         elapsed = now - _LAST_REQUEST_TS
+
         if elapsed < _MIN_INTERVAL_SECONDS:
             time.sleep(_MIN_INTERVAL_SECONDS - elapsed)
+
         _LAST_REQUEST_TS = time.monotonic()
 
 
 def geocode_location(query: str) -> dict[str, Any]:
-    """Resolve a location name or 'lat, lon' string into coordinates and display metadata."""
+    """Resolve a location name or coordinate string into coordinates."""
     cleaned = " ".join((query or "").strip().split())
+
     if not cleaned:
         raise GeocodingError("Location query cannot be empty.")
 
     coord_match = _COORD_PATTERN.match(cleaned)
+
     if coord_match:
         lat = float(coord_match.group(1))
         lon = float(coord_match.group(2))
-        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
             raise GeocodingError(f"Coordinates out of valid range: {cleaned}")
+
         return {
             "query": cleaned,
             "display_name": f"{lat:.4f}, {lon:.4f}",
@@ -54,7 +63,9 @@ def geocode_location(query: str) -> dict[str, Any]:
 
     digest = hashlib.sha256(cleaned.lower().encode("utf-8")).hexdigest()[:24]
     cache_key = f"geocode_nominatim_{digest}"
+
     cached = cache.get(cache_key)
+
     if cached is not None:
         return {**cached, "cached": True}
 
@@ -64,6 +75,7 @@ def geocode_location(query: str) -> dict[str, Any]:
         "User-Agent": settings.NOMINATIM_USER_AGENT,
         "Accept": "application/json",
     }
+
     params = {
         "q": cleaned,
         "format": "jsonv2",
@@ -78,12 +90,29 @@ def geocode_location(query: str) -> dict[str, Any]:
             headers=headers,
             timeout=settings.EXTERNAL_API_TIMEOUT,
         )
+
         response.raise_for_status()
-        results = response.json()
+
+        try:
+            results = response.json()
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise GeocodingError(
+                f"Geocoding provider returned an invalid response for '{cleaned}'.",
+                details=f"HTTP {response.status_code}; Content-Type: "
+                        f"{response.headers.get('Content-Type', 'unknown')}",
+            ) from exc
+
+        if not isinstance(results, list):
+            raise GeocodingError(
+                f"Geocoding provider returned an unexpected response for '{cleaned}'."
+            )
+
     except requests.Timeout as exc:
         raise GeocodingError(
-            f"Geocoding timed out while looking up '{cleaned}'. Please try again or enter coordinates."
+            f"Geocoding timed out while looking up '{cleaned}'.",
+            details=str(exc),
         ) from exc
+
     except requests.RequestException as exc:
         raise GeocodingError(
             f"Geocoding service unavailable while looking up '{cleaned}'.",
@@ -92,17 +121,30 @@ def geocode_location(query: str) -> dict[str, Any]:
 
     if not results:
         raise GeocodingError(
-            f"Could not find location '{cleaned}'. Try adding a state or country (e.g., 'Chicago, IL')."
+            f"Could not find location '{cleaned}'. "
+            "Try adding a state or country."
         )
 
     top = results[0]
-    resolved = {
-        "query": cleaned,
-        "display_name": top.get("display_name", cleaned),
-        "lat": float(top["lat"]),
-        "lon": float(top["lon"]),
-        "source": "nominatim",
-        "cached": False,
-    }
-    cache.set(cache_key, resolved, timeout=settings.GEOCODE_CACHE_TTL)
+
+    try:
+        resolved = {
+            "query": cleaned,
+            "display_name": top.get("display_name", cleaned),
+            "lat": float(top["lat"]),
+            "lon": float(top["lon"]),
+            "source": "nominatim",
+            "cached": False,
+        }
+    except (KeyError, TypeError, ValueError) as exc:
+        raise GeocodingError(
+            f"Geocoding provider returned incomplete coordinates for '{cleaned}'."
+        ) from exc
+
+    cache.set(
+        cache_key,
+        resolved,
+        timeout=settings.GEOCODE_CACHE_TTL,
+    )
+
     return resolved

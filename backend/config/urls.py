@@ -1,3 +1,4 @@
+
 """Root URL configuration for Spotter Route Intelligence."""
 
 from django.contrib import admin
